@@ -47,12 +47,19 @@ header .sp{flex:1}
 .pg{position:absolute;left:0;top:0;width:500px;height:700px;transform-origin:0 0;transform:scale(var(--k));overflow:hidden;background-color:#fffdf5;user-select:none;touch-action:none}
 .pg .item{position:absolute;transform-origin:center}
 .pg .item.text .txt{white-space:pre-wrap;word-break:break-word;outline:none;line-height:1.2;min-height:1em}
-.pg .item img{display:block;width:100%;height:100%;object-fit:fill;pointer-events:none;-webkit-user-drag:none}
+.pg .item img{display:block;width:100%;height:100%;object-fit:cover;border-radius:inherit;pointer-events:none;-webkit-user-drag:none}
 .pg svg.stroke{position:absolute;left:0;top:0;width:500px;height:700px;pointer-events:none;overflow:visible}
 .pg .handle{display:none}
 #editor .pg .item{cursor:move}
 #editor .pg .item.sel{outline:2px dashed #6c5ce7;outline-offset:3px}
-#editor .pg .item.sel .handle{display:block;position:absolute;right:-12px;bottom:-12px;width:16px;height:16px;border-radius:50%;background:#6c5ce7;border:2px solid #fff;cursor:nwse-resize}
+/* resize handles: sized in screen pixels regardless of page zoom (--k) */
+#editor .pg .item.sel .handle{--s:calc(14px / var(--k));display:block;position:absolute;width:var(--s);height:var(--s);margin:calc(var(--s) / -2);border-radius:50%;background:#6c5ce7;border:calc(2px / var(--k)) solid #fff;box-shadow:0 0 0 calc(1px / var(--k)) #0005;z-index:2;touch-action:none}
+#editor .pg .item.sel .handle::before{content:"";position:absolute;inset:calc(var(--s) * -.5)}
+.handle.h-nw{left:0;top:0;cursor:nwse-resize}.handle.h-ne{left:100%;top:0;cursor:nesw-resize}
+.handle.h-sw{left:0;top:100%;cursor:nesw-resize}.handle.h-se{left:100%;top:100%;cursor:nwse-resize}
+.handle.h-n{left:50%;top:0;cursor:ns-resize}.handle.h-s{left:50%;top:100%;cursor:ns-resize}
+.handle.h-w{left:0;top:50%;cursor:ew-resize}.handle.h-e{left:100%;top:50%;cursor:ew-resize}
+#editor .pg .item.sel .handle.h-n,#editor .pg .item.sel .handle.h-s,#editor .pg .item.sel .handle.h-w,#editor .pg .item.sel .handle.h-e{border-radius:30%}
 
 #panel{width:290px;background:#1e1c24;border-left:1px solid #2d2a36;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:12px}
 #panel section{background:#25232d;border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:8px}
@@ -167,7 +174,7 @@ header .sp{flex:1}
         <div class="row"><label>Rotate</label><input type="range" id="rot" min="-180" max="180" style="flex:1"></div>
         <div class="row grow"><button id="dup">Duplicate</button><button id="front">To front</button><button id="back">To back</button></div>
         <button id="del" class="danger">Delete item</button>
-        <div style="font-size:12px;opacity:.6">Drag to move (drag across the middle to change page) · drag the purple dot to resize · double-click text to edit</div>
+        <div style="font-size:12px;opacity:.6">Drag to move (drag across the middle to change page) · drag a corner dot to resize · drag a side dot to stretch or crop · double-click text to edit</div>
       </section>
     </aside>
   </div>
@@ -262,7 +269,7 @@ function applyItemStyle(el, it){
   el.style.transform = `rotate(${it.rot || 0}deg)`;
   if (it.type === 'image') {
     el.style.height = it.h + 'px'; el.style.opacity = it.opacity ?? 1;
-    el.style.borderRadius = (it.radius || 0) + '%'; el.style.overflow = 'hidden';
+    el.style.borderRadius = (it.radius || 0) + '%';   // the img inherits this; no overflow clip so handles stay visible
     el.style.boxShadow = it.frame ? '0 0 0 8px #fff,0 4px 14px 8px rgba(0,0,0,.3)' : 'none';
   } else {
     const t = el.querySelector('.txt');
@@ -284,7 +291,15 @@ function renderItem(it, editable, off){
   if (off) el.dataset.off = off;
   if (it.type === 'image') { const im = document.createElement('img'); im.src = it.src; im.draggable = false; el.appendChild(im); }
   else { const t = document.createElement('div'); t.className = 'txt'; t.textContent = it.text; el.appendChild(t); }
-  if (editable) { const h = document.createElement('div'); h.className = 'handle'; el.appendChild(h); if (it.id === selId) el.classList.add('sel'); }
+  if (editable) {
+    // corners scale proportionally; edges stretch one side (pictures crop to fit, text re-wraps)
+    const dirs = { nw: [-1, -1], n: [0, -1], ne: [1, -1], e: [1, 0], se: [1, 1], s: [0, 1], sw: [-1, 1], w: [-1, 0] };
+    for (const k in dirs) {
+      if (it.type === 'text' && (k === 'n' || k === 's')) continue;
+      const h = document.createElement('div'); h.className = 'handle h-' + k; h.dataset.dir = dirs[k]; el.appendChild(h);
+    }
+    if (it.id === selId) el.classList.add('sel');
+  }
   applyItemStyle(el, it);
   return el;
 }
@@ -363,18 +378,30 @@ function onDown(e, side){
   e.preventDefault();
   snap(true);
   const [sx, sy] = pagePoint(e, pg);
-  const resizing = e.target.classList.contains('handle');
-  const o = { x: it.x, y: it.y, w: it.w, h: it.h, size: it.size };
-  const th = (it.rot || 0) * Math.PI / 180;
+  const handle = e.target.closest('.handle');
+  const [hx, hy] = handle ? handle.dataset.dir.split(',').map(Number) : [0, 0];
+  const o = { x: it.x, y: it.y, w: it.w, h: it.type === 'image' ? it.h : itEl.offsetHeight, size: it.size };
+  const th = (it.rot || 0) * Math.PI / 180, cos = Math.cos(th), sin = Math.sin(th);
+  // the point opposite the grabbed handle stays fixed on the page (works for rotated items too)
+  const ax = -hx * o.w / 2, ay = -hy * o.h / 2;
+  const anchor = [o.x + o.w / 2 + ax * cos - ay * sin, o.y + o.h / 2 + ax * sin + ay * cos];
   const home = $(loc.side ? '#pr' : '#pl');
   if (!it.span) home.classList.add('lift');   // let it show over the other page while dragging
   const move = ev => {
     const [x, y] = pagePoint(ev, pg), dx = x - sx, dy = y - sy;
-    if (resizing) {
-      const dl = dx * Math.cos(th) + dy * Math.sin(th);
-      it.w = Math.max(30, o.w + dl);
-      if (it.type === 'image') it.h = it.w * o.h / o.w; else it.size = Math.max(6, Math.round(o.size * it.w / o.w));
-      if (it.type === 'text') $('#fontSize').value = it.size;
+    if (handle) {
+      const lx = dx * cos + dy * sin, ly = -dx * sin + dy * cos;   // drag in the item's own (rotated) axes
+      let w = o.w, h = o.h;
+      if (hx && hy) {   // corner: proportional scale
+        const s = Math.max(20 / Math.min(o.w, o.h), 1 + (hx * lx * o.w + hy * ly * o.h) / (o.w * o.w + o.h * o.h));
+        w = o.w * s; h = o.h * s;
+        if (it.type === 'text') { it.size = Math.max(6, Math.round(o.size * s)); $('#fontSize').value = it.size; }
+      } else if (hx) w = Math.max(20, o.w + hx * lx);
+      else h = Math.max(20, o.h + hy * ly);
+      it.w = w; if (it.type === 'image') it.h = h;
+      const bx = -hx * w / 2, by = -hy * h / 2;
+      it.x = anchor[0] - (bx * cos - by * sin) - w / 2;
+      it.y = anchor[1] - (bx * sin + by * cos) - h / 2;
     } else { it.x = o.x + dx; it.y = o.y + dy; }
     styleItem(it);
   };
